@@ -1,0 +1,55 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signed() { return request.auth != null; }
+    function member() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function role(r) { return signed() && member().enabled == true && member().role == r; }
+    function actor() { return member().name; }
+    function item(id) { return get(/databases/$(database)/documents/cases/$(id)).data; }
+    function canRead(id) { return role('B') || (role('A') && item(id).owner == request.auth.uid); }
+    function ownOpen(id) { return role('A') && item(id).owner == request.auth.uid && !(item(id).status in ['已結案','已駁回']); }
+    function text(v,n) { return v is string && v.size() <= n; }
+    function nonempty(v,n) { return text(v,n) && v.size() > 0; }
+    function basicKeys() { return ['owner','reporter','type','status','priority','assignee','request','outcome','decision','createdAt','updatedAt','title','links','remarks','category','description']; }
+    function categoryFields(d) {
+      return (d.type == 'R' && d.keys().hasOnly(basicKeys().concat(['target','department','incidentAt'])) && d.keys().hasAll(['target','department','incidentAt']) && nonempty(d.target,200) && text(d.department,200) && nonempty(d.incidentAt,40))
+      || (d.type == 'P' && d.keys().hasOnly(basicKeys().concat(['incidentAt','impact'])) && d.keys().hasAll(['incidentAt','impact']) && nonempty(d.incidentAt,40) && text(d.impact,200))
+      || (d.type == 'S' && d.keys().hasOnly(basicKeys().concat(['currentProblem','impact'])) && d.keys().hasAll(['currentProblem','impact']) && text(d.currentProblem,5000) && text(d.impact,200));
+    }
+    function validCreate(d,id) { return d.keys().hasAll(basicKeys()) && d.owner == request.auth.uid && d.reporter == actor() && id.matches('SAE-' + d.type + '-[A-F0-9]{32}') && categoryFields(d) && d.status == '待受理' && d.priority == '一般' && d.assignee == '' && d.request == '' && d.outcome == '' && d.decision == '' && d.createdAt == request.time && d.updatedAt == request.time && nonempty(d.title,200) && nonempty(d.category,200) && nonempty(d.description,5000) && text(d.links,5000) && text(d.remarks,5000); }
+    function validOutcome(d) { return d.outcome == '' || (d.type == 'R' && d.outcome in ['檢舉成立','檢舉不成立','證據不足','不予受理']) || (d.type == 'P' && d.outcome in ['問題成立','問題不存在','已修復','暫待修復','不予受理']) || (d.type == 'S' && d.outcome in ['建議採納','部分採納','暫緩採納','不予採納','不予受理']); }
+    function validReview(d) { return d.diff(resource.data).affectedKeys().hasOnly(['status','priority','assignee','request','outcome','decision','updatedAt']) && d.status in ['待受理','已受理','待補件','待審議','待執行','已結案','已駁回'] && d.priority in ['一般','重要','緊急'] && text(d.assignee,200) && text(d.request,5000) && text(d.decision,5000) && validOutcome(d) && (d.status != '待補件' || d.request.size()>0) && (!(d.status in ['已結案','已駁回']) || (d.outcome.size()>0 && d.decision.size()>0)) && d.updatedAt == request.time; }
+    function validEvent(d) { return d.keys().hasOnly(['uid','actor','text','createdAt']) && d.uid == request.auth.uid && d.actor == actor() && nonempty(d.text,5000) && d.createdAt == request.time; }
+    match /users/{uid} {
+      allow get: if signed() && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+    match /cases/{id} {
+      allow get, list: if role('B') || (role('A') && resource.data.owner == request.auth.uid);
+      allow create: if role('A') && validCreate(request.resource.data,id);
+      allow update: if role('B') && validReview(request.resource.data);
+      allow delete: if false;
+      match /events/{eventId} {
+        allow read: if canRead(id);
+        allow create: if ownOpen(id) && validEvent(request.resource.data);
+        allow update, delete: if false;
+      }
+      match /notes/{noteId} {
+        allow read: if role('B');
+        allow create: if role('B') && validEvent(request.resource.data);
+        allow update, delete: if false;
+      }
+      match /attachments/{fileId} {
+        allow read: if canRead(id);
+        allow create: if ownOpen(id) && fileId.matches('[a-f0-9-]{36}') && request.resource.data.keys().hasOnly(['owner','name','size','mime','createdAt']) && request.resource.data.owner == request.auth.uid && nonempty(request.resource.data.name,200) && request.resource.data.size is int && request.resource.data.size > 0 && request.resource.data.size <= 20*1024*1024 && text(request.resource.data.mime,200) && request.resource.data.createdAt == request.time;
+        allow update, delete: if false;
+      }
+    }
+    match /audit/{id} {
+      allow read: if role('B');
+      allow create: if role('B') && request.resource.data.keys().hasOnly(['caseId','actor','uid','action','createdAt']) && request.resource.data.uid == request.auth.uid && request.resource.data.actor == actor() && nonempty(request.resource.data.caseId,80) && nonempty(request.resource.data.action,200) && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+    match /{document=**} { allow read,write: if false; }
+  }
+}

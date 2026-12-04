@@ -1,0 +1,14 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function member() { return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data; }
+    function role(r) { return request.auth != null && member().enabled == true && member().role == r; }
+    function incident(id) { return firestore.get(/databases/(default)/documents/cases/$(id)).data; }
+    match /evidence/{uid}/{caseId}/{fileId} {
+      allow get: if (role('B') || (role('A') && request.auth.uid == uid)) && incident(caseId).owner == uid;
+      allow list: if false;
+      allow create: if role('A') && request.auth.uid == uid && incident(caseId).owner == uid && !(incident(caseId).status in ['已結案','已駁回']) && fileId.matches('[a-f0-9-]{36}') && request.resource.size > 0 && request.resource.size <= 20*1024*1024 && request.resource.contentType.matches('image/(jpeg|png|gif|webp|heic|heif)|video/(mp4|quicktime|webm)|application/(pdf|vnd[.]openxmlformats-officedocument[.](wordprocessingml[.]document|spreadsheetml[.]sheet))|text/plain');
+      allow update, delete: if false;
+    }
+  }
+}
